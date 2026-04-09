@@ -1,0 +1,325 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== USERS & MULTI-TENANCY ====================
+
+model Company {
+  id               String   @id @default(cuid())
+  name             String
+  email            String   @unique
+  phone            String?
+  subscriptionPlan String   @default("starter") // starter, professional, enterprise
+  billingStatus    String   @default("active") // active, suspended, canceled
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  users         User[]
+  hospitals     Hospital[]
+  drones        Drone[]
+  policies      InsurancePolicy[]
+  deliveries    DeliveryRequest[]
+  missions      Mission[]
+  geofences     Geofence[]
+  auditLogs     AuditLog[]
+
+  @@map("companies")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  email        String   @unique
+  passwordHash String
+  firstName    String?
+  lastName     String?
+  role         String   @default("viewer") // admin, manager, operator, viewer
+  status       String   @default("active") // active, inactive, suspended
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  missions   Mission[]
+  auditLogs  AuditLog[]
+
+  @@index([companyId])
+  @@index([email])
+  @@map("users")
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  entityType   String   // drone, policy, delivery, claim, mission
+  entityId     String
+  action       String   // created, updated, deleted, approved, rejected
+  changes      Json?    // JSON object with before/after values
+  timestamp    DateTime @default(now())
+
+  @@index([companyId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+// ==================== FLEET MANAGEMENT ====================
+
+model Drone {
+  id                  String   @id @default(cuid())
+  companyId           String
+  company             Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  registrationId      String   @unique // FAA or local registration
+  serialNumber        String   @unique
+  model               String   // e.g., "DJI Matrice 300"
+  manufacturer        String   // e.g., "DJI"
+  maxPayloadKg        Float    // Maximum payload capacity
+  maxRangeKm          Float    // Maximum flight range
+  batteryCapacityMin  Int      // Battery capacity in minutes
+  status              String   @default("active") // active, maintenance, inactive, retired
+  currentLocationLat  Float?
+  currentLocationLng  Float?
+  lastGpsUpdateAt     DateTime?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  maintenanceLogs DroneMaintenanceLog[]
+  flightHours     DroneFlightHours?
+  missions        Mission[]
+  trackingEvents  TrackingEvent[]
+
+  @@index([companyId])
+  @@index([status])
+  @@map("drones")
+}
+
+model DroneMaintenanceLog {
+  id                    String   @id @default(cuid())
+  droneId               String
+  drone                 Drone    @relation(fields: [droneId], references: [id], onDelete: Cascade)
+  maintenanceType       String   // scheduled, repair, inspection
+  description           String
+  cost                  Float?
+  scheduledDate         DateTime?
+  completedDate         DateTime?
+  nextMaintenanceDueDate DateTime?
+  createdAt             DateTime @default(now())
+
+  @@index([droneId])
+  @@index([scheduledDate])
+  @@map("drone_maintenance_logs")
+}
+
+model DroneFlightHours {
+  id                String   @id @default(cuid())
+  droneId           String   @unique
+  drone             Drone    @relation(fields: [droneId], references: [id], onDelete: Cascade)
+  flightHoursTotal  Float    @default(0)
+  cyclesTotal       Int      @default(0)
+  lastFlightDate    DateTime?
+  updatedAt         DateTime @updatedAt
+
+  @@map("drone_flight_hours")
+}
+
+// ==================== INSURANCE ====================
+
+model InsurancePolicy {
+  id                 String   @id @default(cuid())
+  companyId          String
+  company            Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  policyNumber       String   @unique
+  providerName       String
+  coverageType       String   // liability, hull, third_party, comprehensive
+  maxCoverageAmount  Float
+  deductible         Float
+  startDate          DateTime
+  endDate            DateTime
+  renewalDate        DateTime?
+  status             String   @default("active") // active, expired, pending_renewal
+  premiumAmount      Float
+  paymentStatus      String   @default("unpaid") // unpaid, paid, overdue
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  coverageDetails PolicyCoverageDetail[]
+  claims          InsuranceClaim[]
+
+  @@index([companyId])
+  @@index([status])
+  @@index([endDate])
+  @@map("insurance_policies")
+}
+
+model PolicyCoverageDetail {
+  id            String  @id @default(cuid())
+  policyId      String
+  policy        InsurancePolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  coverageItem  String  // payload_damage, third_party_injury, property_damage
+  maxPerIncident Float
+  maxAnnual      Float
+
+  @@index([policyId])
+  @@map("policy_coverage_details")
+}
+
+model InsuranceClaim {
+  id                  String   @id @default(cuid())
+  policyId            String
+  policy              InsurancePolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  deliveryRequestId   String?
+  deliveryRequest     DeliveryRequest? @relation(fields: [deliveryRequestId], references: [id], onDelete: SetNull)
+  claimNumber         String   @unique
+  incidentDate        DateTime
+  reportedDate        DateTime @default(now())
+  incidentDescription String
+  damageAmount        Float
+  claimedAmount       Float
+  approvedAmount      Float?
+  status              String   @default("reported") // reported, under_review, approved, denied, resolved, paid
+  claimHandlerNotes   String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  resolvedAt          DateTime?
+
+  @@index([policyId])
+  @@index([status])
+  @@map("insurance_claims")
+}
+
+// ==================== HOSPITALS & DELIVERIES ====================
+
+model Hospital {
+  id              String   @id @default(cuid())
+  companyId       String
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name            String
+  address         String
+  city            String
+  state           String
+  zip             String
+  country         String   @default("US")
+  contactName     String?
+  phone           String?
+  email           String?
+  verifiedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  deliveryRequests DeliveryRequest[]
+  geofences       Geofence[]
+
+  @@index([companyId])
+  @@unique([companyId, email])
+  @@map("hospitals")
+}
+
+model DeliveryRequest {
+  id                   String   @id @default(cuid())
+  hospitalId           String
+  hospital             Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  companyId            String
+  company              Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  requestDate          DateTime @default(now())
+  requestedDeliveryDate DateTime
+  pickupLocation       String
+  deliveryLocation     String
+  itemDescription      String
+  weightKg             Float
+  urgencyLevel         String   @default("normal") // low, normal, urgent, critical
+  requestStatus        String   @default("pending") // pending, accepted, in_progress, completed, cancelled
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  mission Mission?
+  claims  InsuranceClaim[]
+
+  @@index([hospitalId])
+  @@index([companyId])
+  @@index([requestStatus])
+  @@map("delivery_requests")
+}
+
+model Mission {
+  id                   String   @id @default(cuid())
+  deliveryRequestId    String?  @unique
+  deliveryRequest      DeliveryRequest? @relation(fields: [deliveryRequestId], references: [id], onDelete: SetNull)
+  droneId              String
+  drone                Drone    @relation(fields: [droneId], references: [id], onDelete: Restrict)
+  companyId            String
+  company              Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  operatorId           String?
+  operator             User?    @relation(fields: [operatorId], references: [id], onDelete: SetNull)
+  scheduledDeparture   DateTime?
+  actualDeparture      DateTime?
+  scheduledArrival     DateTime?
+  actualArrival        DateTime?
+  flightPlanRoute      Json?    // GeoJSON LineString or array of waypoints
+  missionStatus        String   @default("planned") // planned, ready, in_flight, completed, cancelled, failed
+  distanceFlownKm      Float?
+  flightDurationMinutes Int?
+  notes                String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  completedAt          DateTime?
+
+  trackingEvents TrackingEvent[]
+
+  @@index([droneId])
+  @@index([companyId])
+  @@index([missionStatus])
+  @@map("missions")
+}
+
+// ==================== REAL-TIME TRACKING ====================
+
+model TrackingEvent {
+  id              String   @id @default(cuid())
+  missionId       String?
+  mission         Mission? @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  droneId         String
+  drone           Drone    @relation(fields: [droneId], references: [id], onDelete: Cascade)
+  eventType       String   // gps_update, status_change, alert, landed, battery_warning
+  latitude        Float?
+  longitude       Float?
+  altitudeM       Float?
+  batteryPercent  Int?
+  signalStrength  Int?
+  eventTimestamp  DateTime
+  createdAt       DateTime @default(now())
+
+  @@index([missionId])
+  @@index([droneId])
+  @@index([eventTimestamp])
+  @@map("tracking_events")
+}
+
+model Geofence {
+  id                String   @id @default(cuid())
+  companyId         String
+  company           Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  hospitalId        String?
+  hospital          Hospital? @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  name              String
+  description       String?
+  polygonCoordinates Json    // GeoJSON Polygon
+  zoneType          String   // no_fly, caution, delivery_zone
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([companyId])
+  @@index([hospitalId])
+  @@map("geofences")
+}
