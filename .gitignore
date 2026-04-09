@@ -50,3 +50,7 @@ turbo.log
 
 # Prisma
 prisma/dev.db
+
+# Executables and installers
+*.exe
+*.msi
